@@ -94,8 +94,20 @@ app.config.update(
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=not _is_loopback(),
     SESSION_COOKIE_MAX_AGE=timedelta(hours=8),
-    PERMANENT_SESSION_LIFETIME=timedelta(hours=8)
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    TEMPLATES_AUTO_RELOAD=True,
 )
+
+
+@app.url_defaults
+def _add_static_cache_buster(endpoint, values):
+    """Ajoute ?v=<mtime> aux URLs /static pour garder HTML, CSS et JS synchronisés."""
+    if endpoint == 'static' and 'filename' in values:
+        static_path = Path(app.static_folder or 'static') / values['filename']
+        try:
+            values.setdefault('v', int(static_path.stat().st_mtime))
+        except OSError:
+            pass
 
 # Configuration
 SCRIPT_PATH = Path(__file__).parent / "submit_to_watchfolder.py"

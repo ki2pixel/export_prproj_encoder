@@ -36,7 +36,8 @@ fond et lance la soumission en sous-processus.
    toutes les secondes ; `/api/logs/history` sert les 100 dernières lignes du journal texte de
    soumission ; `/api/logs/clear` vide les files.
 
-3. **Interface web et robustesse frontend** (`static/script.js`, `static/style.css`) :
+3. **Interface web et robustesse frontend** (`static/script.js`, `static/login.js`, `static/style.css`, `static/tabler-subset.css`) :
+   - **Design system Vuexy (dark-first)** : thème sombre par défaut (`data-bs-theme="dark"`, palette `#25293c` / `#2f3349` / `#7367f0`) avec bascule vers le mode clair mémorisée en `localStorage`, navbar détachée, bandeau de 3 cartes statut (`Soumission`, `Moniteur`, `Encodeur`), options en cartes `custom-option-basic`, page `/login` façon `authentication-basic` avec toggle de visibilité du mot de passe via `login.js`, et sous-ensemble sélectif d'icônes Tabler SVG (`tabler-subset.css`) conforme `img-src 'self' data:`.
    - **Suivi visuel des encodages** : panneau dédié au-dessus de la console de logs avec
      progression globale du lot (`(terminés + fraction en cours) / total`), carte de l'encodage en cours
      (nom nettoyé, badge `assist`, métadonnées de séquence, pourcentage, vitesse, ETA, taille
@@ -55,11 +56,11 @@ fond et lance la soumission en sous-processus.
    - **Stockage** : les accès `localStorage` (thème, annonces vocales) sont encapsulés et
      dégradent silencieusement si le navigateur les interdit ou si le quota est plein.
    - **Accessibilité** : classes de contraste WCAG AA pour les statuts, pastilles différenciées
-     (`running`, `paused`, `error`, `offline`), `role="switch"` sur le thème, console focalisable,
+     (`running`, `paused`, `error`, `offline`), `role="switch"` sur le thème (`aria-checked="true"` par défaut), console focalisable,
      regroupement `<fieldset>/<legend>`, landmark `<main>` sur `/login`, focus visible et respect
      de `prefers-reduced-motion` (texte des boutons conservé, spinner masqué).
-   - **Thème** : pile de polices système (aucun appel à Google Fonts) et thème sombre natif sur
-     la page de connexion via `prefers-color-scheme`.
+   - **Thème & Air-gap** : pile de polices système (aucun appel à Google Fonts) et thème sombre
+     par défaut sur `/` et `/login`.
 
 4. **Orchestration** :
    - le **moniteur d'exports** (`monitor_exports_and_move.start_monitor`) tourne dans un thread

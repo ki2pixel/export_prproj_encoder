@@ -11,6 +11,9 @@ const DOM = {
     themeLabel: document.getElementById('themeLabel'),
     scrollToBottomBtn: document.getElementById('scrollToBottomBtn'),
     offlineBadge: document.getElementById('offlineBadge'),
+    submissionStatusCard: document.getElementById('submissionStatusCard'),
+    monitorStatusCard: document.getElementById('monitorStatusCard'),
+    encoderStatusCard: document.getElementById('encoderStatusCard'),
     monitorStatusIndicator: document.getElementById('monitorStatusIndicator'),
     monitorStatusText: document.getElementById('monitorStatusText'),
     encoderStatusIndicator: document.getElementById('encoderStatusIndicator'),
@@ -76,6 +79,28 @@ const STATUS_TEXT_CLASSES = [
     'status-text--danger',
     'status-text--muted'
 ];
+const STATUS_CARD_CLASSES = [
+    'status-card--ok',
+    'status-card--running',
+    'status-card--warning',
+    'status-card--danger',
+    'status-card--offline'
+];
+const AVATAR_BADGE_CLASSES = [
+    'avatar-badge--primary',
+    'avatar-badge--success',
+    'avatar-badge--info',
+    'avatar-badge--warning',
+    'avatar-badge--danger',
+    'avatar-badge--secondary'
+];
+const STATUS_TO_AVATAR_CLASS = {
+    ok: 'avatar-badge--success',
+    running: 'avatar-badge--primary',
+    warning: 'avatar-badge--warning',
+    danger: 'avatar-badge--danger',
+    offline: 'avatar-badge--secondary'
+};
 const ENCODING_SUMMARY_CLASSES = [
     'encoding-summary--ok',
     'encoding-summary--warning',
@@ -135,11 +160,37 @@ function setStatusIndicator(element, state) {
     element.className = state ? `status-indicator ${state}` : 'status-indicator';
 }
 
+// Synchronise la couleur d'accent d'une carte KPI de statut sans style inline.
+function setStatusCardState(cardElement, state) {
+    if (!cardElement) return;
+    cardElement.classList.remove(...STATUS_CARD_CLASSES);
+    if (state) {
+        cardElement.classList.add(`status-card--${state}`);
+    }
+    const avatar = cardElement.querySelector('.avatar-badge');
+    if (avatar) {
+        avatar.classList.remove(...AVATAR_BADGE_CLASSES);
+        avatar.classList.add(STATUS_TO_AVATAR_CLASS[state] || 'avatar-badge--primary');
+    }
+}
+
+// Synchronise les états visuels des cartes d'options Vuexy (.custom-option).
+function syncOptionCardsState() {
+    [DOM.forceOverwrite, DOM.cleanArchive, DOM.cleanOutput].forEach((checkbox) => {
+        if (!checkbox) return;
+        const card = checkbox.closest('.custom-option');
+        if (!card) return;
+        card.classList.toggle('checked', checkbox.checked);
+        card.classList.toggle('is-disabled', checkbox.disabled);
+    });
+}
+
 // Active ou désactive les options de soumission (RES-F06).
 function setOptionsDisabled(disabled) {
     [DOM.forceOverwrite, DOM.cleanArchive, DOM.cleanOutput].forEach((checkbox) => {
         if (checkbox) checkbox.disabled = disabled;
     });
+    syncOptionCardsState();
 }
 
 // Stoppe le polling de statut, le flux SSE, le timer de reconnexion et la modale (F6/F7).
@@ -307,23 +358,14 @@ function createEmptyState() {
     const emptyState = document.createElement('div');
     emptyState.className = 'empty-state';
 
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-    path.setAttribute('stroke-width', '2');
-    path.setAttribute('d', 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z');
-    svg.appendChild(path);
+    const icon = document.createElement('i');
+    icon.className = 'ti tabler-terminal-2 empty-state-icon';
+    icon.setAttribute('aria-hidden', 'true');
 
     const text = document.createElement('p');
     text.textContent = 'Aucun log pour le moment';
 
-    emptyState.appendChild(svg);
+    emptyState.appendChild(icon);
     emptyState.appendChild(text);
     return emptyState;
 }
@@ -373,12 +415,15 @@ function setOfflineStatus(offline) {
     if (isOffline) {
         setStatusIndicator(DOM.statusIndicator, 'offline');
         setStatusText(DOM.statusText, 'Serveur injoignable', 'muted');
+        setStatusCardState(DOM.submissionStatusCard, 'offline');
 
         setStatusIndicator(DOM.monitorStatusIndicator, 'offline');
         setStatusText(DOM.monitorStatusText, 'Inconnu', 'muted');
+        setStatusCardState(DOM.monitorStatusCard, 'offline');
 
         setStatusIndicator(DOM.encoderStatusIndicator, 'offline');
         setStatusText(DOM.encoderStatusText, 'Inconnu', 'muted');
+        setStatusCardState(DOM.encoderStatusCard, 'offline');
         if (DOM.encoderStatusText) DOM.encoderStatusText.title = '';
         if (DOM.encoderEngineInfo) DOM.encoderEngineInfo.textContent = '';
 
@@ -782,17 +827,21 @@ async function checkStatus() {
         if (isSubmitting) {
             setStatusIndicator(DOM.statusIndicator, 'running');
             setStatusText(DOM.statusText, 'En cours...', 'ok');
+            setStatusCardState(DOM.submissionStatusCard, 'running');
         } else {
             setStatusIndicator(DOM.statusIndicator, '');
             setStatusText(DOM.statusText, 'Prêt', 'ok');
+            setStatusCardState(DOM.submissionStatusCard, 'ok');
         }
 
         if (data.monitor_running) {
             setStatusIndicator(DOM.monitorStatusIndicator, '');
             setStatusText(DOM.monitorStatusText, 'Actif', 'ok');
+            setStatusCardState(DOM.monitorStatusCard, 'ok');
         } else {
             setStatusIndicator(DOM.monitorStatusIndicator, 'error');
             setStatusText(DOM.monitorStatusText, 'Arrêté', 'danger');
+            setStatusCardState(DOM.monitorStatusCard, 'danger');
         }
 
         // Encodeur (prproj2ffmpeg) : état, moteur, taille de la file d'attente et job en cours
@@ -802,9 +851,11 @@ async function checkStatus() {
         if (!encoder.encoder_available) {
             setStatusIndicator(DOM.encoderStatusIndicator, 'error');
             setStatusText(DOM.encoderStatusText, 'script prproj2ffmpeg ou ffmpeg introuvable', 'danger');
+            setStatusCardState(DOM.encoderStatusCard, 'danger');
         } else if (!encoder.running) {
             setStatusIndicator(DOM.encoderStatusIndicator, 'error');
             setStatusText(DOM.encoderStatusText, 'Arrêté', 'danger');
+            setStatusCardState(DOM.encoderStatusCard, 'danger');
         } else if (encoder.paused) {
             setStatusIndicator(DOM.encoderStatusIndicator, 'paused');
             setStatusText(
@@ -812,6 +863,7 @@ async function checkStatus() {
                 `En pause${encoder.queue_pending ? ` (${encoder.queue_pending} en file)` : ''}`,
                 'warning'
             );
+            setStatusCardState(DOM.encoderStatusCard, 'warning');
         } else {
             const pending = encoder.queue_pending ? `${encoder.queue_pending} en attente` : 'file vide';
             const encoderLabel = encoder.current_file
@@ -819,6 +871,7 @@ async function checkStatus() {
                 : (encoder.queue_pending ? `Prêt · ${pending}` : 'Prêt');
             setStatusIndicator(DOM.encoderStatusIndicator, encoder.current_file ? 'running' : '');
             setStatusText(DOM.encoderStatusText, encoderLabel, 'ok');
+            setStatusCardState(DOM.encoderStatusCard, encoder.current_file ? 'running' : 'ok');
         }
 
         renderEncodingPanel(encoder);
@@ -915,6 +968,7 @@ async function handleStart() {
             // Les options destructives ne doivent pas rester armées pour une prochaine soumission.
             if (DOM.cleanArchive) DOM.cleanArchive.checked = false;
             if (DOM.cleanOutput) DOM.cleanOutput.checked = false;
+            syncOptionCardsState();
         } else {
             addLogLine(`[${nowFr()}] ❌ ${data.message}`);
         }
@@ -995,7 +1049,8 @@ async function loadLogHistory() {
 
 // Thème de l'interface (A11Y-F02 : libellé constant et état aria-checked explicite)
 function applyTheme(mode) {
-    const isDark = mode === 'dark';
+    const isDark = mode !== 'light';
+    document.documentElement.setAttribute('data-bs-theme', isDark ? 'dark' : 'light');
     document.body.classList.toggle('dark', isDark);
     if (DOM.themeSwitch) {
         DOM.themeSwitch.checked = isDark;
@@ -1007,12 +1062,7 @@ function applyTheme(mode) {
 
 function initTheme() {
     const stored = safeGetStorage('theme');
-    let mode = stored;
-    if (!mode) {
-        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        mode = prefersDark ? 'dark' : 'light';
-    }
-    applyTheme(mode);
+    applyTheme(stored === 'light' ? 'light' : 'dark');
 }
 
 // Liaison des événements UI
@@ -1043,6 +1093,10 @@ function bindEvents() {
     if (DOM.startBtn) DOM.startBtn.addEventListener('click', handleStart);
     if (DOM.stopBtn) DOM.stopBtn.addEventListener('click', handleStop);
     if (DOM.clearLogsBtn) DOM.clearLogsBtn.addEventListener('click', clearLogsFull);
+
+    [DOM.forceOverwrite, DOM.cleanArchive, DOM.cleanOutput].forEach((checkbox) => {
+        if (checkbox) checkbox.addEventListener('change', syncOptionCardsState);
+    });
 
     if (DOM.speechToggle) {
         DOM.speechToggle.addEventListener('change', () => {
@@ -1086,6 +1140,7 @@ function initSpeech() {
 async function init() {
     initTheme();
     initSpeech();
+    syncOptionCardsState();
     bindEvents();
     checkStatus();
     // L'historique doit être chargé avant l'ouverture du flux SSE pour éviter tout entrelacement.

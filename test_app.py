@@ -2251,6 +2251,9 @@ class TestFlaskSmoke(unittest.TestCase):
             self.assertNotIn('fonts.googleapis.com', html)
             self.assertNotIn('fonts.gstatic.com', html)
             self.assertNotIn('Outfit', html)
+            self.assertNotIn(' style="', html)
+            self.assertIn('data-bs-theme="dark"', html)
+            self.assertIn('static/tabler-subset.css', html)
 
     def test_login_landmark_et_champs_autocomplete(self):
         """A11Y-F04 / UX-F03 : landmark principal, CSRF conservé et champs autocomplétés."""
@@ -2261,6 +2264,8 @@ class TestFlaskSmoke(unittest.TestCase):
         self.assertIn('autocomplete="username"', html)
         self.assertIn('autocomplete="current-password"', html)
         self.assertIn('name="csrf-token"', html)
+        self.assertIn('id="togglePasswordBtn"', html)
+        self.assertIn('static/login.js', html)
 
     def test_accessibilite_index_et_deconnexion_post(self):
         """A11Y-F02/F03/F04, SEC-F03 et UX-F02 : structure, attributs et logout POST CSRF."""
@@ -2270,7 +2275,7 @@ class TestFlaskSmoke(unittest.TestCase):
         html = page.get_data(as_text=True)
 
         self.assertIn('role="switch"', html)
-        self.assertIn('aria-checked="false"', html)
+        self.assertIn('aria-checked="true"', html)
         self.assertIn('tabindex="0"', html)
         self.assertIn("aria-label=\"Console des journaux d'exécution\"", html)
         self.assertIn('id="encoderEngineInfo"', html)
