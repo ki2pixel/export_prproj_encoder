@@ -105,6 +105,14 @@ PRPROJ2FFMPEG_BITRATE = _env_str("PRPROJ2FFMPEG_BITRATE", "10M")
 # puis dossier du .prproj copié, ses parents et le répertoire courant (ajoutés par le script).
 PRPROJ2FFMPEG_EXTRA_BASES = _env_paths("PRPROJ2FFMPEG_EXTRA_BASES", "")
 
+# --- Conversion EffectCraft (.ecproj -> .prproj) ---
+# Script externe utilisé en amont de la soumission pour convertir les .ecproj en .prproj.
+ECPROJ_TO_PRPROJ_SCRIPT = _env_path(
+    "ECPROJ_TO_PRPROJ_SCRIPT",
+    Path.home() / "Media_Solution" / "MediaSolution-EC" / "tools" / "ecproj_to_prproj.py",
+)
+ECPROJ_TO_PRPROJ_PYTHON = _env_str("ECPROJ_TO_PRPROJ_PYTHON", sys.executable or "python3")
+
 # --- Encodeur (worker) ---
 ENCODER_POLL_INTERVAL = _env_int("ENCODER_POLL_INTERVAL", 2)          # secondes
 ENCODER_PROGRESS_INTERVAL = _env_int("ENCODER_PROGRESS_INTERVAL", 5)  # secondes
@@ -195,6 +203,19 @@ def resolve_prproj2ffmpeg_script() -> Path | None:
     Retourne None s'il est introuvable.
     """
     candidate = PRPROJ2FFMPEG_SCRIPT
+    if not candidate.is_absolute():
+        candidate = APP_ROOT / candidate
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def resolve_ecproj_to_prproj_script() -> Path | None:
+    """
+    Résout le chemin du script `ecproj_to_prproj.py` (ECPROJ_TO_PRPROJ_SCRIPT).
+    Retourne None s'il est introuvable.
+    """
+    candidate = ECPROJ_TO_PRPROJ_SCRIPT
     if not candidate.is_absolute():
         candidate = APP_ROOT / candidate
     if candidate.is_file():

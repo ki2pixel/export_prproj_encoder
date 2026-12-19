@@ -1,6 +1,7 @@
 // Centralisation des sélecteurs DOM pour améliorer la performance et la maintenance
 const DOM = {
     logContent: document.getElementById('logContent'),
+    convertBtn: document.getElementById('convertBtn'),
     startBtn: document.getElementById('startBtn'),
     stopBtn: document.getElementById('stopBtn'),
     clearLogsBtn: document.getElementById('clearLogsBtn'),
@@ -294,11 +295,18 @@ function createLogLine(rawLine) {
 
     const safeLine = normalizeLogLine(rawLine);
     const upperLine = safeLine.toUpperCase();
-    if (upperLine.includes('ERREUR') || upperLine.includes('ERROR')) {
+    const trimmedLine = safeLine.trimStart();
+    const convertSummaryMatch = safeLine.match(/^\d+\s+projet\(s\)\s+converti\(s\),\s+(\d+)\s+échec\(s\)/i);
+    const convertFailures = convertSummaryMatch ? Number(convertSummaryMatch[1]) : 0;
+    const isConvertFailure = upperLine.trimStart().startsWith('ÉCHEC') || convertFailures > 0;
+    const isConvertSuccess = Boolean(convertSummaryMatch && convertFailures === 0 && !/ignoré\(s\)/i.test(safeLine));
+    const isConvertWarning = Boolean(convertSummaryMatch && convertFailures === 0 && /ignoré\(s\)/i.test(safeLine));
+
+    if (upperLine.includes('ERREUR') || upperLine.includes('ERROR') || isConvertFailure || safeLine.includes('✗') || trimmedLine.startsWith('Racine introuvable :')) {
         logLine.classList.add('error');
-    } else if (upperLine.includes('SUCCESS') || safeLine.includes('✓') || safeLine.includes('terminé avec succès')) {
+    } else if (upperLine.includes('SUCCESS') || safeLine.includes('✓') || safeLine.includes('terminé avec succès') || /^OK\s{2,}/.test(safeLine) || isConvertSuccess) {
         logLine.classList.add('success');
-    } else if (upperLine.includes('AVERTISSEMENT') || upperLine.includes('WARNING')) {
+    } else if (upperLine.includes('AVERTISSEMENT') || upperLine.includes('WARNING') || trimmedLine.startsWith('ignoré :') || isConvertWarning) {
         logLine.classList.add('warning');
     } else if (upperLine.includes('INFO') || upperLine.includes('DEBUG')) {
         logLine.classList.add('info');
@@ -427,6 +435,11 @@ function setOfflineStatus(offline) {
         if (DOM.encoderStatusText) DOM.encoderStatusText.title = '';
         if (DOM.encoderEngineInfo) DOM.encoderEngineInfo.textContent = '';
 
+        if (DOM.convertBtn) {
+            DOM.convertBtn.disabled = true;
+            DOM.convertBtn.classList.remove('btn-loading');
+            DOM.convertBtn.setAttribute('aria-busy', 'false');
+        }
         if (DOM.startBtn) {
             DOM.startBtn.disabled = true;
             DOM.startBtn.classList.remove('btn-loading');
@@ -498,14 +511,25 @@ function startLogStream() {
 }
 
 // Gère l'activation et la désactivation des boutons en évitant les surcharges visuelles
-function updateActionButtonsState(isSubmitting, isEncoderBusy = false) {
+function updateActionButtonsState(isSubmitting, isConverting = false, isEncoderBusy = false) {
     setOptionsDisabled(isActionPending || isSubmitting || isOffline);
 
     if (isActionPending || isOffline) return; // Ne pas écraser pendant une action réseau active
 
+    if (DOM.convertBtn) {
+        DOM.convertBtn.disabled = isSubmitting || isConverting;
+        DOM.convertBtn.classList.toggle('btn-loading', isConverting);
+        DOM.convertBtn.setAttribute('aria-busy', String(isConverting));
+        DOM.convertBtn.title = isSubmitting
+            ? 'Indisponible pendant la soumission en cours'
+            : '';
+    }
     if (DOM.startBtn) {
-        DOM.startBtn.disabled = isSubmitting;
+        DOM.startBtn.disabled = isSubmitting || isConverting;
         DOM.startBtn.classList.remove('btn-loading');
+        DOM.startBtn.title = isConverting
+            ? 'Conversion .ecproj → .prproj en cours'
+            : '';
     }
     if (DOM.stopBtn) {
         DOM.stopBtn.disabled = !(isSubmitting || isEncoderBusy);
@@ -817,12 +841,13 @@ async function checkStatus() {
         setOfflineStatus(false);
 
         const isSubmitting = Boolean(data.running);
+        const isConverting = Boolean(data.converting);
         const encoder = data.encoder || {};
         const isEncoderBusy = Boolean(
             encoder.running && !encoder.paused &&
             (encoder.current_job || encoder.current_file || (encoder.queue_pending && encoder.queue_pending > 0))
         );
-        updateActionButtonsState(isSubmitting, isEncoderBusy);
+        updateActionButtonsState(isSubmitting, isConverting, isEncoderBusy);
 
         if (isSubmitting) {
             setStatusIndicator(DOM.statusIndicator, 'running');
@@ -934,12 +959,55 @@ function askConfirmation(message, confirmLabel = 'Confirmer') {
     });
 }
 
+// Action de conversion EffectCraft (.ecproj -> .prproj) (anti double-clic)
+async function handleConvert() {
+    if (isActionPending || isOffline || !isAuthenticated) return;
+
+    // Verrouillage instantané de l'UI
+    isActionPending = true;
+    if (DOM.convertBtn) {
+        DOM.convertBtn.disabled = true;
+        DOM.convertBtn.classList.add('btn-loading');
+        DOM.convertBtn.setAttribute('aria-busy', 'true');
+    }
+    if (DOM.startBtn) DOM.startBtn.disabled = true;
+    if (DOM.stopBtn) DOM.stopBtn.disabled = true;
+    setOptionsDisabled(true);
+
+    try {
+        const data = await safeFetchJson('/api/convert', {
+            method: 'POST'
+        });
+        if (!data) return;
+
+        if (data.success) {
+            addLogLine(`[${nowFr()}] 🔄 ${data.message}`);
+        } else {
+            addLogLine(`[${nowFr()}] ❌ ${data.message}`);
+        }
+    } catch (error) {
+        addLogLine(`[${nowFr()}] ❌ Erreur: ${error.message}`);
+    } finally {
+        isActionPending = false;
+        if (isAuthenticated) {
+            if (statusTimeoutId) {
+                clearTimeout(statusTimeoutId);
+                statusTimeoutId = null;
+            }
+            await checkStatus();
+        } else {
+            setOptionsDisabled(true);
+        }
+    }
+}
+
 // Action de démarrage du script (anti double-clic)
 async function handleStart() {
     if (isActionPending || isOffline || !isAuthenticated) return;
 
     // Verrouillage instantané de l'UI
     isActionPending = true;
+    if (DOM.convertBtn) DOM.convertBtn.disabled = true;
     if (DOM.startBtn) {
         DOM.startBtn.disabled = true;
         DOM.startBtn.classList.add('btn-loading');
@@ -1001,6 +1069,7 @@ async function handleStop() {
 
     // Verrouillage instantané de l'UI
     isActionPending = true;
+    if (DOM.convertBtn) DOM.convertBtn.disabled = true;
     if (DOM.stopBtn) {
         DOM.stopBtn.disabled = true;
         DOM.stopBtn.classList.add('btn-loading');
@@ -1090,6 +1159,7 @@ function bindEvents() {
         });
     }
 
+    if (DOM.convertBtn) DOM.convertBtn.addEventListener('click', handleConvert);
     if (DOM.startBtn) DOM.startBtn.addEventListener('click', handleStart);
     if (DOM.stopBtn) DOM.stopBtn.addEventListener('click', handleStop);
     if (DOM.clearLogsBtn) DOM.clearLogsBtn.addEventListener('click', clearLogsFull);

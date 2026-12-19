@@ -114,6 +114,10 @@
                     </div>
                     <div class="vx-card-body">
                         <div class="button-group">
+                            <button type="button" id="convertBtn" class="btn-secondary">
+                                <i class="ti tabler-arrows-exchange icon-18px" aria-hidden="true"></i>
+                                Convertir les .ecproj
+                            </button>
                             <button type="button" id="startBtn" class="btn-primary">
                                 <i class="ti tabler-player-play icon-18px" aria-hidden="true"></i>
                                 Démarrer le script
@@ -187,9 +191,11 @@
                     <div class="info-box-text">
                         <strong>Pipeline d'export</strong>
                         <p>
-                            Le script scanne les projets Premiere (<code>.prproj</code>) et les soumet à l'encodeur
-                            <strong>prproj2ffmpeg</strong> (ffmpeg/NVENC) ; les exports terminés sont ensuite déplacés automatiquement
-                            dans leur dossier projet.
+                            Le bouton <strong>Convertir les .ecproj</strong> convertit au préalable vos projets
+                            EffectCraft (<code>.ecproj</code>) en projets Premiere (<code>.prproj</code>) ;
+                            <strong>Démarrer le script</strong> scanne ensuite ces <code>.prproj</code> et les soumet à
+                            <strong>prproj2ffmpeg</strong> (ffmpeg/NVENC), puis les MP4 terminés sont déplacés
+                            automatiquement dans leur dossier projet.
                         </p>
                     </div>
                 </div>

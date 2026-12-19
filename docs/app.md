@@ -66,15 +66,17 @@ fond et lance la soumission en sous-processus.
    - le **moniteur d'exports** (`monitor_exports_and_move.start_monitor`) tourne dans un thread
      daemon et pousse ses lignes vers l'UI (`log_callback`) ;
    - l'**encodeur** (`encoder_worker.start_encoder`) tourne dans un second thread daemon ;
-   - la **soumission** est lancée par `subprocess.Popen([sys.executable, submit_to_watchfolder.py])`
-     sous `process_lock` (anti-double démarrage) ; la sortie est lue en binaire par
-     `monitor_process_output` (décodage UTF-8 tolérant, `stdout` fermé dans `finally`) et
-     diffusée en SSE ;
+   - la **soumission** (`submit_to_watchfolder.py`) et la **conversion préalable**
+     (`ecproj_to_prproj.py --no-gui`, chemin configurable via `ECPROJ_TO_PRPROJ_SCRIPT`) sont
+     lancées par `subprocess.Popen` sous `process_lock` (verrou mutuel : jamais deux scripts de
+     premier plan en parallèle, tandis que l'encodeur d'arrière-plan reste indépendant lors d'une
+     conversion) ; la sortie est lue en binaire par `monitor_process_output` (décodage UTF-8
+     tolérant, `stdout` fermé dans `finally`) et diffusée en SSE ;
    - `/api/stop` récupère la référence du sous-processus sous `process_lock` puis exécute
      `terminate()`/`wait()`/`kill()` **hors verrou** : `/api/status` et le thread de lecture des
      logs ne sont jamais bloqués pendant l'attente ;
-   - `atexit` termine le sous-processus de soumission s'il est encore actif, puis arrête
-     proprement l'encodeur (abandon du job en cours) et le moniteur ; un gestionnaire
+   - `atexit` termine le sous-processus actif (soumission ou conversion) s'il est encore actif,
+     puis arrête proprement l'encodeur (abandon du job en cours) et le moniteur ; un gestionnaire
      `SIGTERM`/`SIGINT` déclenche le même arrêt propre.
 
 ## API
@@ -85,9 +87,10 @@ fond et lance la soumission en sous-processus.
 | `/login` | GET, POST | formulaire / connexion (CSRF requis en POST) |
 | `/logout` | GET, POST | destruction de session (l'UI utilise un formulaire POST avec CSRF ; GET cross-site refusé) |
 | `/api/health` | GET | `{"status": "ok"}` (loopback uniquement, sans proxy non authentifié ; 403 sinon) |
-| `/api/status` | GET | `{running, monitor_running, encoder:{running, paused, queue_pending, queue, current_job, current_file, current_display_name, current_is_assist, current_stage, current_project, current_progress, batch, current_started_at, processed, failed, aborted, encoder_available, encoder_engine, last_error}}` |
+| `/api/status` | GET | `{running, converting, converter_available, monitor_running, encoder:{running, paused, queue_pending, queue, current_job, current_file, current_display_name, current_is_assist, current_stage, current_project, current_progress, batch, current_started_at, processed, failed, aborted, encoder_available, encoder_engine, last_error}}` |
+| `/api/convert` | POST | lance `ecproj_to_prproj.py --no-gui` (sans toucher à l'encodeur ; refusé en 400 si soumission/conversion déjà en cours) |
 | `/api/start` | POST | `{force, clean_source_archive, clean_outputs}` (booléens stricts) → lance la soumission et reprend l'encodeur |
-| `/api/stop` | POST | arrête la soumission (`terminate()` puis `kill()` après 5 s) et met l'encodeur en pause en abandonnant le job en cours |
+| `/api/stop` | POST | arrête le script actif (`terminate()` puis `kill()` après 5 s) et met l'encodeur en pause en abandonnant le job en cours |
 | `/api/logs/stream` | GET | flux SSE (`text/event-stream`) |
 | `/api/logs/history` | GET | 100 dernières lignes du journal texte + `encoding_used` |
 | `/api/logs/clear` | POST | purge les files SSE (l'historique fichier n'est pas réaffiché côté client) |
@@ -96,7 +99,8 @@ fond et lance la soumission en sous-processus.
 
 `_log_boot_configuration()` écrit (dans `encoder_log.txt` **et** vers l'UI) :
 la racine scannée et le mot-clé, les extensions, les watch folders, le format de nom final, la base
-SQLite, les réglages d'encodage (`PRPROJ2FFMPEG_BITRATE`, `PRPROJ2FFMPEG_ENCODER`), le chemin résolu
+SQLite, les réglages d'encodage (`PRPROJ2FFMPEG_BITRATE`, `PRPROJ2FFMPEG_ENCODER`), la présence
+du script `ecproj_to_prproj.py` (avertissement non bloquant s'il est absent), le chemin résolu
 du script `prproj2ffmpeg.py`, puis la vérification best-effort de l'environnement ffmpeg
 (`probe_ffmpeg()` : version, présence de `h264_nvenc` **et test réel d'initialisation NVENC** sur
 une trame nulle 64x64). Le préflight évite d'annoncer NVENC disponible sur la seule présence de

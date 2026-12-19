@@ -15,6 +15,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -2367,6 +2368,8 @@ class TestFlaskSmoke(unittest.TestCase):
         self.assertEqual(status.status_code, 200)
         payload = status.get_json()
         self.assertIn('running', payload)
+        self.assertIn('converting', payload)
+        self.assertIn('converter_available', payload)
         self.assertIn('monitor_running', payload)
         self.assertIn('encoder', payload)
         for key in (
@@ -2408,6 +2411,153 @@ class TestFlaskSmoke(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('booléen', response.get_json()['message'])
         self.client.get('/logout')
+
+    def test_index_contient_bouton_conversion_avant_demarrer(self):
+        """Le bouton 'Convertir les .ecproj' apparaît juste au-dessus de 'Démarrer le script'."""
+        self._login()
+        html = self.client.get('/').get_data(as_text=True)
+        self.assertIn('id="convertBtn"', html)
+        self.assertIn('Convertir les .ecproj', html)
+        self.assertIn('id="startBtn"', html)
+        self.assertLess(html.index('id="convertBtn"'), html.index('id="startBtn"'))
+        self.assertNotIn(' style="', html)
+
+    def test_convert_protege_par_auth_et_csrf(self):
+        """POST /api/convert exige une session authentifiée et un jeton CSRF valide."""
+        self.assertEqual(self.client.post('/api/convert').status_code, 401)
+        self._login()
+        self.assertEqual(self.client.post('/api/convert').status_code, 403)
+
+    def test_convert_script_introuvable(self):
+        """POST /api/convert renvoie 404 explicite si ecproj_to_prproj.py est introuvable."""
+        self._login()
+        token = self._csrf_token('/')
+        with patch.object(self.app_module, 'resolve_ecproj_to_prproj_script', return_value=None):
+            response = self.client.post('/api/convert', headers={'X-CSRF-Token': token})
+        self.assertEqual(response.status_code, 404)
+        payload = response.get_json()
+        self.assertFalse(payload['success'])
+        self.assertIn('introuvable', payload['message'])
+
+    def test_convert_execution_verrou_mutuel_et_statut(self):
+        """POST /api/convert lance --no-gui, exclut /api/start en parallèle et diffuse sur SSE."""
+        self._login()
+        token = self._csrf_token('/')
+        q = self.app_module.publisher.listen()
+        self.addCleanup(self.app_module.publisher.remove, q)
+
+        with tempfile.TemporaryDirectory(prefix='test_sandbox_convert_', dir=Path(__file__).parent) as tmp:
+            sandbox = Path(tmp)
+            sentinel = sandbox / 'done.flag'
+            dummy_script = sandbox / 'dummy_ecproj_to_prproj.py'
+            dummy_script.write_text(
+                "import os, sys, time\n"
+                "print('ARGS:' + ' '.join(sys.argv[1:]), flush=True)\n"
+                "print('CWD:' + os.getcwd(), flush=True)\n"
+                "print('OK  demo.ecproj → demo.prproj (1 item(s))', flush=True)\n"
+                f"sentinel = {str(sentinel)!r}\n"
+                "deadline = time.monotonic() + 5.0\n"
+                "while not os.path.exists(sentinel) and time.monotonic() < deadline:\n"
+                "    time.sleep(0.02)\n"
+                "print('1 projet(s) converti(s), 0 échec(s).', flush=True)\n",
+                encoding='utf-8',
+            )
+
+            with patch.object(self.app_module, 'ECPROJ_TO_PRPROJ_PYTHON', sys.executable), \
+                 patch.object(self.app_module, 'resolve_ecproj_to_prproj_script', return_value=dummy_script):
+                start_resp = self.client.post('/api/convert', headers={'X-CSRF-Token': token})
+                self.assertEqual(start_resp.status_code, 200)
+                self.assertTrue(start_resp.get_json()['success'])
+
+                try:
+                    status_resp = self.client.get('/api/status')
+                    self.assertEqual(status_resp.status_code, 200)
+                    status_payload = status_resp.get_json()
+                    self.assertTrue(status_payload['converting'])
+                    self.assertFalse(status_payload['running'])
+                    self.assertTrue(status_payload['converter_available'])
+
+                    # Verrou mutuel : ni /api/start ni un second /api/convert ne peuvent démarrer
+                    conflict_start = self.client.post('/api/start', json={}, headers={'X-CSRF-Token': token})
+                    self.assertEqual(conflict_start.status_code, 400)
+                    self.assertIn('conversion', conflict_start.get_json()['message'].lower())
+
+                    conflict_convert = self.client.post('/api/convert', headers={'X-CSRF-Token': token})
+                    self.assertEqual(conflict_convert.status_code, 400)
+                    self.assertIn('déjà en cours', conflict_convert.get_json()['message'].lower())
+                finally:
+                    sentinel.write_text('go', encoding='utf-8')
+
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if not self.client.get('/api/status').get_json()['converting']:
+                        break
+                    time.sleep(0.02)
+                self.assertFalse(self.client.get('/api/status').get_json()['converting'])
+
+        messages = []
+        while not q.empty():
+            messages.append(q.get_nowait())
+        joined = '\n'.join(messages)
+        self.assertIn('ARGS:--no-gui', joined)
+        self.assertIn(f'CWD:{sandbox}', joined)
+        self.assertIn('OK  demo.ecproj → demo.prproj', joined)
+        self.assertIn('✓ Conversion .ecproj → .prproj terminée avec succès', joined)
+
+    def test_convert_refuse_pendant_soumission(self):
+        """POST /api/convert est refusé (400) si la soumission est en cours."""
+        self._login()
+        token = self._csrf_token('/')
+        with tempfile.TemporaryDirectory(prefix='test_sandbox_convert_', dir=Path(__file__).parent) as tmp:
+            dummy_script = Path(tmp) / 'dummy.py'
+            dummy_script.write_text('print("noop")\n', encoding='utf-8')
+            with self.app_module.process_lock:
+                self.app_module.script_running = True
+            try:
+                with patch.object(self.app_module, 'resolve_ecproj_to_prproj_script', return_value=dummy_script):
+                    response = self.client.post('/api/convert', headers={'X-CSRF-Token': token})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('soumission', response.get_json()['message'].lower())
+            finally:
+                with self.app_module.process_lock:
+                    self.app_module.script_running = False
+
+    def test_stop_arrete_conversion_en_cours(self):
+        """POST /api/stop termine proprement une conversion active et réinitialise l'état."""
+        self._login()
+        token = self._csrf_token('/')
+        q = self.app_module.publisher.listen()
+        self.addCleanup(self.app_module.publisher.remove, q)
+
+        with tempfile.TemporaryDirectory(prefix='test_sandbox_convert_', dir=Path(__file__).parent) as tmp:
+            dummy_script = Path(tmp) / 'dummy_wait.py'
+            dummy_script.write_text(
+                "import time\n"
+                "time.sleep(10)\n",
+                encoding='utf-8',
+            )
+            with patch.object(self.app_module, 'ECPROJ_TO_PRPROJ_PYTHON', sys.executable), \
+                 patch.object(self.app_module, 'resolve_ecproj_to_prproj_script', return_value=dummy_script), \
+                 patch.object(self.app_module.encoder_worker, 'pause_and_abort', return_value=False):
+                resp = self.client.post('/api/convert', headers={'X-CSRF-Token': token})
+                self.assertEqual(resp.status_code, 200)
+                self.assertTrue(self.client.get('/api/status').get_json()['converting'])
+
+                stop_resp = self.client.post('/api/stop', headers={'X-CSRF-Token': token})
+                self.assertEqual(stop_resp.status_code, 200)
+                self.assertTrue(stop_resp.get_json()['success'])
+
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if not self.client.get('/api/status').get_json()['converting']:
+                        break
+                    time.sleep(0.02)
+                self.assertFalse(self.client.get('/api/status').get_json()['converting'])
+
+        messages = []
+        while not q.empty():
+            messages.append(q.get_nowait())
+        self.assertIn('Conversion .ecproj → .prproj arrêtée proprement', '\n'.join(messages))
 
 
 if __name__ == '__main__':

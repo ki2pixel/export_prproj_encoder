@@ -794,6 +794,11 @@ button:disabled {
     animation: spin 0.8s linear infinite;
 }
 
+.btn-secondary.btn-loading::after {
+    border-color: var(--vx-secondary-border-subtle);
+    border-top-color: var(--vx-secondary-text-emphasis);
+}
+
 @keyframes spin {
     to {
         transform: rotate(360deg);
@@ -1865,6 +1870,10 @@ body.login-body {
     .btn-loading {
         color: #ffffff !important;
         opacity: 0.85;
+    }
+
+    .btn-secondary.btn-loading {
+        color: var(--vx-secondary-text-emphasis) !important;
     }
 
     .btn-loading * {

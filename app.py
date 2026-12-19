@@ -10,6 +10,7 @@ ce qui permet de l'arrêter et de suivre sa sortie en temps réel via SSE.
 """
 import atexit
 import hmac
+import os
 import queue
 import secrets
 import subprocess
@@ -28,6 +29,7 @@ from config import (
     API_PASSWORD,
     API_USER,
     BASE_SCAN_FOLDER,
+    ECPROJ_TO_PRPROJ_PYTHON,
     FLASK_DEBUG,
     FLASK_HOST,
     FLASK_PORT,
@@ -43,6 +45,7 @@ from config import (
     SUBMISSION_TEXT_LOG_FILE,
     WATCH_FOLDER_INPUT,
     WATCH_FOLDER_OUTPUT,
+    resolve_ecproj_to_prproj_script,
 )
 from prproj_engine import probe_ffmpeg, resolve_script
 
@@ -180,29 +183,61 @@ class LogPublisher:
 publisher = LogPublisher()
 
 script_running = False
+convert_running = False
 current_process = None
+current_script_kind = None
 process_lock = threading.Lock()
 
 monitor_thread = None
 encoder_thread = None
 
+_SCRIPT_LABELS = {
+    'submit': {
+        'success': 'Script terminé avec succès',
+        'error': 'Script terminé avec erreur',
+        'stopped': 'Script de soumission arrêté proprement par l\'utilisateur',
+        'killed': 'Script arrêté de force (kill)',
+    },
+    'convert': {
+        'success': 'Conversion .ecproj → .prproj terminée avec succès',
+        'error': 'Conversion .ecproj → .prproj terminée avec erreur',
+        'stopped': 'Conversion .ecproj → .prproj arrêtée proprement par l\'utilisateur',
+        'killed': 'Conversion .ecproj → .prproj arrêtée de force (kill)',
+    },
+}
 
-def monitor_process_output(process):
-    """Lit la sortie du script de soumission en temps réel et attend la fin du processus."""
-    global script_running, current_process
+
+def _conflict_message_unlocked(target_kind: str) -> str | None:
+    """Retourne un message d'erreur si un script incompatible est déjà actif (appel sous process_lock)."""
+    if script_running:
+        if target_kind == 'submit':
+            return 'Le script est déjà en cours d\'exécution'
+        return 'Une soumission est déjà en cours : attendez sa fin avant de convertir les .ecproj'
+    if convert_running:
+        if target_kind == 'convert':
+            return 'La conversion .ecproj → .prproj est déjà en cours'
+        return 'Une conversion .ecproj → .prproj est en cours : attendez sa fin avant de soumettre'
+    return None
+
+
+def monitor_process_output(process, kind: str = 'submit'):
+    """Lit la sortie d'un script (soumission ou conversion) en temps réel et attend sa fin."""
+    global script_running, convert_running, current_process, current_script_kind
+    labels = _SCRIPT_LABELS.get(kind, _SCRIPT_LABELS['submit'])
     try:
         # Lire la sortie en temps réel (binaire -> décodage UTF-8, les erreurs sont remplacées)
         for raw in iter(process.stdout.readline, b''):
             if raw:
-                decoded = raw.decode('utf-8', errors='replace')
-                publisher.announce(decoded.strip())
+                decoded = raw.decode('utf-8', errors='replace').strip()
+                if decoded:
+                    publisher.announce(decoded)
 
         process.wait()
 
         if process.returncode == 0:
-            publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ✓ Script terminé avec succès")
+            publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ✓ {labels['success']}")
         else:
-            publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ✗ Script terminé avec erreur (code: {process.returncode})")
+            publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ✗ {labels['error']} (code: {process.returncode})")
 
     except Exception as e:
         publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERREUR lors du monitoring: {str(e)}")
@@ -216,7 +251,67 @@ def monitor_process_output(process):
             # Réinitialiser seulement si le processus en cours d'affichage est toujours celui-ci
             if current_process == process:
                 script_running = False
+                convert_running = False
                 current_process = None
+                current_script_kind = None
+
+
+def _spawn_foreground_process_unlocked(
+    kind: str,
+    cmd: list[str],
+    start_message: str,
+    cwd: Path | None = None,
+    unbuffered: bool = False,
+) -> tuple[bool, str | None, int]:
+    """Lance un script en sous-processus et son thread de suivi (appel sous process_lock)."""
+    global script_running, convert_running, current_process, current_script_kind
+
+    publisher.announce(start_message)
+
+    popen_kwargs: dict = {
+        'stdout': subprocess.PIPE,
+        'stderr': subprocess.STDOUT,
+        'text': False,  # lire en binaire
+        'bufsize': 0,
+    }
+    if cwd is not None:
+        popen_kwargs['cwd'] = str(cwd)
+    if unbuffered:
+        env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'
+        popen_kwargs['env'] = env
+
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        current_process = proc
+        current_script_kind = kind
+        script_running = (kind == 'submit')
+        convert_running = (kind == 'convert')
+    except Exception as e:
+        current_process = None
+        current_script_kind = None
+        script_running = False
+        convert_running = False
+        publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERREUR: Impossible de lancer le processus : {str(e)}")
+        return False, f'Erreur lors du lancement du processus : {str(e)}', 500
+
+    try:
+        thread = threading.Thread(target=monitor_process_output, args=(proc, kind), daemon=True)
+        thread.start()
+    except Exception as e:
+        publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERREUR: Impossible de démarrer le thread de suivi : {str(e)}")
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+        current_process = None
+        current_script_kind = None
+        script_running = False
+        convert_running = False
+        return False, f'Erreur lors du lancement du thread de suivi : {str(e)}', 500
+
+    return True, None, 200
 
 
 # --- Sécurité : rate-limiting du login (anti-bruteforce) ---
@@ -449,12 +544,47 @@ def get_status():
 
     with process_lock:
         running = script_running
+        converting = convert_running
 
     return jsonify({
         'running': running,
+        'converting': converting,
+        'converter_available': resolve_ecproj_to_prproj_script() is not None,
         'monitor_running': monitor_active,
         'encoder': encoder_state
     })
+
+
+@app.route('/api/convert', methods=['POST'])
+@requires_auth
+@csrf_protect
+def convert_projects():
+    """Lance la conversion des projets EffectCraft (.ecproj -> .prproj) en mode sans interface."""
+    script_path = resolve_ecproj_to_prproj_script()
+    if script_path is None:
+        msg = ("Script ecproj_to_prproj.py introuvable. "
+               "Vérifiez ECPROJ_TO_PRPROJ_SCRIPT dans le fichier .env.")
+        publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERREUR: {msg}")
+        return jsonify({'success': False, 'message': msg}), 404
+
+    cmd = [ECPROJ_TO_PRPROJ_PYTHON, "-u", str(script_path), "--no-gui"]
+
+    with process_lock:
+        conflict = _conflict_message_unlocked('convert')
+        if conflict:
+            return jsonify({'success': False, 'message': conflict}), 400
+
+        ok, err_msg, status_code = _spawn_foreground_process_unlocked(
+            'convert',
+            cmd,
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Démarrage de la conversion .ecproj → .prproj : {' '.join(cmd)}",
+            cwd=script_path.parent,
+            unbuffered=True,
+        )
+        if not ok:
+            return jsonify({'success': False, 'message': err_msg}), status_code
+
+    return jsonify({'success': True, 'message': 'Conversion .ecproj → .prproj démarrée'})
 
 
 @app.route('/api/start', methods=['POST'])
@@ -462,11 +592,10 @@ def get_status():
 @csrf_protect
 def start_script():
     """Démarre le script de soumission et réactive l'encodeur, de manière atomique sous verrou"""
-    global script_running, current_process
-
     with process_lock:
-        if script_running:
-            return jsonify({'success': False, 'message': 'Le script est déjà en cours d\'exécution'}), 400
+        conflict = _conflict_message_unlocked('submit')
+        if conflict:
+            return jsonify({'success': False, 'message': conflict}), 400
 
         data = request.json or {}
 
@@ -492,37 +621,13 @@ def start_script():
         if clean_outputs:
             cmd.append("--clean_outputs")
 
-        publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Démarrage du script avec les options: {' '.join(cmd)}")
-
-        try:
-            # Lancer le script de manière atomique sous le verrou
-            current_process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=False,  # lire en binaire
-                bufsize=0
-            )
-            script_running = True
-        except Exception as e:
-            current_process = None
-            script_running = False
-            publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERREUR: Impossible de lancer le processus : {str(e)}")
-            return jsonify({'success': False, 'message': f'Erreur lors du lancement du processus : {str(e)}'}), 500
-
-        # Lancer le thread de lecture de logs en arrière-plan
-        try:
-            thread = threading.Thread(target=monitor_process_output, args=(current_process,))
-            thread.daemon = True
-            thread.start()
-        except Exception as e:
-            # Si le thread ne peut pas être démarré, on tue le processus et on réinitialise l'état
-            publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERREUR: Impossible de démarrer le thread de suivi : {str(e)}")
-            current_process.kill()
-            current_process.wait()
-            current_process = None
-            script_running = False
-            return jsonify({'success': False, 'message': f'Erreur lors du lancement du thread de suivi : {str(e)}'}), 500
+        ok, err_msg, status_code = _spawn_foreground_process_unlocked(
+            'submit',
+            cmd,
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Démarrage du script avec les options: {' '.join(cmd)}",
+        )
+        if not ok:
+            return jsonify({'success': False, 'message': err_msg}), status_code
 
     # Reprise du traitement de la file d'attente de l'encodeur
     encoder_worker.resume()
@@ -534,14 +639,17 @@ def start_script():
 @requires_auth
 @csrf_protect
 def stop_script():
-    """Arrête le script de soumission et met l'encodeur en pause (abandon du job en cours)"""
-    global current_process, script_running
+    """Arrête le script en cours (soumission ou conversion) et met l'encodeur en pause (abandon du job en cours)"""
+    global current_process, current_script_kind, script_running, convert_running
 
     # Lire la référence sous verrou, puis attendre la fin du processus HORS verrou :
     # wait(timeout=5) ne doit pas bloquer /api/status ni monitor_process_output.
     with process_lock:
-        running = script_running
+        running = script_running or convert_running
         proc = current_process
+        kind = current_script_kind
+
+    labels = _SCRIPT_LABELS.get(kind or 'submit', _SCRIPT_LABELS['submit'])
 
     if running:
         if proc is None:
@@ -552,16 +660,18 @@ def stop_script():
                 proc.terminate()
                 try:
                     proc.wait(timeout=5)
-                    publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Script de soumission arrêté proprement par l'utilisateur")
+                    publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {labels['stopped']}")
                 except subprocess.TimeoutExpired:
                     publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] AVERTISSEMENT: Le script n'a pas répondu à terminate(). Forçage de l'arrêt (kill)...")
                     proc.kill()
                     proc.wait(timeout=2)
-                    publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Script arrêté de force (kill)")
+                    publisher.announce(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {labels['killed']}")
                 with process_lock:
                     if current_process is proc:
                         current_process = None
+                        current_script_kind = None
                         script_running = False
+                        convert_running = False
             except Exception as e:
                 return jsonify({'success': False, 'message': f'Erreur lors de l\'arrêt: {str(e)}'}), 500
     else:
@@ -642,6 +752,14 @@ def _log_boot_configuration():
     announce(f"Watch folders: entrée '{WATCH_FOLDER_INPUT}' · sortie '{WATCH_FOLDER_OUTPUT}'")
     announce(f"Sortie: '{OUTPUT_FILENAME_FORMAT}{OUTPUT_EXTENSION}' · base '{JOBS_DB_FILE}' · logs '{LOGS_DIRECTORY}'")
     announce(f"Encodage: prproj2ffmpeg · H.264 {PRPROJ2FFMPEG_BITRATE} CBR · encodeur '{PRPROJ2FFMPEG_ENCODER}' (ffmpeg/NVENC)")
+
+    converter_path = resolve_ecproj_to_prproj_script()
+    if converter_path is None:
+        announce("AVERTISSEMENT: script 'ecproj_to_prproj.py' introuvable — "
+                 "la conversion .ecproj → .prproj depuis l'UI est indisponible "
+                 "(vérifiez ECPROJ_TO_PRPROJ_SCRIPT dans le fichier .env).")
+    else:
+        announce(f"Conversion .ecproj → .prproj: '{converter_path}'")
 
     script_path = resolve_script()
     if script_path is None:
@@ -726,9 +844,9 @@ if __name__ == '__main__':
     @atexit.register
     def stop_background_threads():
         print("Arrêt de la soumission, de l'encodeur et du moniteur d'exports...")
-        # Le sous-processus de soumission doit être terminé explicitement : sans cela,
-        # SIGTERM/atexit laisserait un orphelin écrire dans WATCH_IN et jobs.db.
-        global current_process, script_running
+        # Le sous-processus actif (soumission ou conversion) doit être terminé explicitement :
+        # sans cela, SIGTERM/atexit laisserait un orphelin écrire dans WATCH_IN, jobs.db ou les projets.
+        global current_process, current_script_kind, script_running, convert_running
         with process_lock:
             proc = current_process
         if proc is not None and proc.poll() is None:
@@ -744,7 +862,9 @@ if __name__ == '__main__':
         with process_lock:
             if current_process is proc:
                 current_process = None
+                current_script_kind = None
                 script_running = False
+                convert_running = False
 
         encoder_worker.shutdown()
         encoder_stop_event.set()

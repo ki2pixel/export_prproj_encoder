@@ -36,9 +36,33 @@ if [[ ! -f "$APP_DIR/.env" ]]; then
 fi
 
 PYEXE="$APP_DIR/.venv/bin/python"
+
+# Un venv créé avant une mise à jour majeure d'Ubuntu (ex. 22.04 -> 24.04) embarque un
+# interpréteur dont la bibliothèque standard a disparu : il s'exécute mais échoue sur
+# « No module named 'encodings' ». On le détecte et on le reconstruit.
+if [[ -x "$PYEXE" ]] && ! "$PYEXE" -c 'import encodings' >/dev/null 2>&1; then
+  echo "ENV: virtualenv .venv inutilisable (interpréteur Python obsolète après mise à jour du système) — reconstruction..."
+  rm -rf "$APP_DIR/.venv"
+fi
+
 if [[ ! -x "$PYEXE" ]]; then
-  echo "ENV: pas de virtualenv détecté (./.venv) — utilisation de python3"
-  PYEXE="$(command -v python3)"
+  if ! command -v python3 >/dev/null; then
+    echo "ÉCHEC: python3 introuvable — installez python3 et python3-venv." >&2
+    exit 1
+  fi
+  echo "ENV: création du virtualenv .venv avec $(python3 -V 2>&1)"
+  if ! python3 -m venv "$APP_DIR/.venv"; then
+    echo "ÉCHEC: création du virtualenv impossible — installez python3-venv (sudo apt install python3-venv)." >&2
+    exit 1
+  fi
+fi
+
+if ! "$PYEXE" -c 'import flask, watchdog, dotenv' >/dev/null 2>&1; then
+  echo "ENV: installation des dépendances (requirements.txt)..."
+  if ! "$PYEXE" -m pip install --quiet --disable-pip-version-check -r "$APP_DIR/requirements.txt"; then
+    echo "ÉCHEC: installation des dépendances impossible. Vérifiez votre connexion réseau." >&2
+    exit 1
+  fi
 fi
 
 # Port lu depuis .env (défaut 5000)
